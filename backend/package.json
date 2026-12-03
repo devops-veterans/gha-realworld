@@ -10,7 +10,7 @@
     "db:push": "bun x prisma db push",
     "db:migrate": "bun x prisma migrate deploy",
     "test": "bun test",
-    "test:api": "sh specs/api/run-api-tests-hurl.sh"
+    "test:api": "bash specs/api/run-api-tests-hurl.sh"
   },
   "devDependencies": {
     "@ngneat/falso": "^5.0.0",

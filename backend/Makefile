@@ -33,10 +33,10 @@ test-api:
 		curl -fsS http://localhost:3000/api/tags >/dev/null 2>&1 && break; \
 		sleep 1; \
 	done; \
-	HOST=http://localhost:3000 sh specs/api/run-api-tests-hurl.sh
+	HOST=http://localhost:3000 bash specs/api/run-api-tests-hurl.sh
 
 test-api-against:
-	HOST=$${HOST:-http://localhost:3000} sh specs/api/run-api-tests-hurl.sh
+	HOST=$${HOST:-http://localhost:3000} bash specs/api/run-api-tests-hurl.sh
 
 clean:
 	rm -rf node_modules .output .nitro .cache generated dev.db

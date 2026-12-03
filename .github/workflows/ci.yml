@@ -64,7 +64,7 @@ jobs:
           echo "$PWD/hurl-8.0.1-x86_64-unknown-linux-gnu/bin" >> "$GITHUB_PATH"
 
       - name: Ejecutar la suite de API (realworld spec)
-        run: HOST=http://localhost:3000 sh backend/specs/api/run-api-tests-hurl.sh
+        run: HOST=http://localhost:3000 bash backend/specs/api/run-api-tests-hurl.sh
 
       - name: Logs del backend si algo falla
         if: failure()
