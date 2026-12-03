@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 
 # ---- build ----------------------------------------------------------------
-FROM oven/bun:1 AS build
+FROM oven/bun:1.4.5 AS build
 WORKDIR /app
 
 COPY package.json bun.lock ./
@@ -11,7 +11,7 @@ COPY . .
 RUN bun run db:generate && bun run build
 
 # ---- runtime --------------------------------------------------------------
-FROM oven/bun:1
+FROM oven/bun:1.4.5
 
 # curl is used by the container healthcheck and by the deploy smoke test.
 RUN apt-get update \
