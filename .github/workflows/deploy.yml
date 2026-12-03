@@ -1,7 +1,11 @@
 name: Deploy
 
 on:
-  push:
+  # Solo después de que CI termine en `main`; el job filtra por conclusión.
+  # Así nunca se publica ni despliega un commit con tests rojos.
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
     branches: [main]
   workflow_dispatch:
 
@@ -17,12 +21,20 @@ jobs:
   build-and-push:
     name: Build · ${{ matrix.component }}
     runs-on: ubuntu-latest
+    timeout-minutes: 25
+    if: >
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push')
     strategy:
       fail-fast: false
       matrix:
         component: [backend, frontend]
     steps:
       - uses: actions/checkout@v7
+        with:
+          # workflow_run apunta al SHA que probó CI, no al HEAD actual de main.
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
 
       - uses: docker/setup-buildx-action@v3
 
@@ -39,7 +51,7 @@ jobs:
           context: ./${{ matrix.component }}
           push: true
           tags: |
-            ghcr.io/${{ github.repository }}-${{ matrix.component }}:${{ github.sha }}
+            ghcr.io/${{ github.repository }}-${{ matrix.component }}:${{ github.event.workflow_run.head_sha || github.sha }}
             ghcr.io/${{ github.repository }}-${{ matrix.component }}:latest
           cache-from: type=gha,scope=${{ matrix.component }}
           cache-to: type=gha,mode=max,scope=${{ matrix.component }}
@@ -51,6 +63,7 @@ jobs:
     # Así la pipeline queda verde antes de conectar la VPS (y en los PRs).
     if: vars.DEPLOY_ENABLED == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     environment: production
     steps:
       - uses: actions/checkout@v7
@@ -70,7 +83,7 @@ jobs:
           VPS_HOST: ${{ secrets.VPS_HOST }}
           VPS_USER: ${{ secrets.VPS_USER }}
           VPS_APP_DIR: ${{ vars.VPS_APP_DIR }}
-          IMAGE_TAG: ${{ github.sha }}
+          IMAGE_TAG: ${{ github.event.workflow_run.head_sha || github.sha }}
         run: |
           ssh "$VPS_USER@$VPS_HOST" \
             "IMAGE_TAG=$IMAGE_TAG VPS_APP_DIR=${VPS_APP_DIR:-/opt/gha-realworld} bash -s" \

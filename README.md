@@ -90,12 +90,18 @@ Puntos para la clase:
 - La suite Hurl es la spec oficial de RealWorld: si la app se desvía del contrato,
   el pipeline se pone rojo.
 - `--frozen-lockfile` garantiza dependencias idénticas a las del repo.
+- Bun está fijado en **1.4.5** en CI, en los Dockerfiles y en `packageManager`
+  para que local, CI y deploy compilen con la misma versión.
+- El build de la imagen usa la caché de GitHub Actions compartida con `Deploy`,
+  así el segundo build reutiliza capas.
 
 ---
 
 ## 4. Deploy (`.github/workflows/deploy.yml`)
 
-En cada push a `main`:
+Se dispara cuando **CI termina en verde** en `main` (`workflow_run`) o a mano
+(`workflow_dispatch`). Si el commit tiene tests rojos, las imágenes **no** se
+publican ni se despliegan.
 
 1. Construye las dos imágenes y las publica en GHCR con dos tags:
    `:<sha-del-commit>` y `:latest`.
