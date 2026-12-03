@@ -2,7 +2,7 @@ name: gha-realworld
 
 services:
   backend:
-    image: ${BACKEND_IMAGE:-ghcr.io/jm8069580/gha-realworld-backend}:${IMAGE_TAG:-local}
+    image: ${BACKEND_IMAGE:-ghcr.io/devops-veterans/gha-realworld-backend}:${IMAGE_TAG:-local}
     build:
       context: ./backend
     environment:
@@ -20,7 +20,7 @@ services:
       start_period: 30s
 
   frontend:
-    image: ${FRONTEND_IMAGE:-ghcr.io/jm8069580/gha-realworld-frontend}:${IMAGE_TAG:-local}
+    image: ${FRONTEND_IMAGE:-ghcr.io/devops-veterans/gha-realworld-frontend}:${IMAGE_TAG:-local}
     build:
       context: ./frontend
       args:

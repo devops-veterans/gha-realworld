@@ -127,7 +127,7 @@ ufw allow 22/tcp && ufw allow 80/tcp && ufw allow 443/tcp && ufw --force enable
 
 ```bash
 # como deploy
-git clone https://github.com/jm8069580/gha-realworld.git /opt/gha-realworld
+git clone https://github.com/devops-veterans/gha-realworld.git /opt/gha-realworld
 cd /opt/gha-realworld
 cp .env.example .env
 # APP_DOMAIN=demo.tudominio.com, HTTP_PORT=80, HTTPS_PORT=443 y JWT_SECRET
@@ -153,11 +153,11 @@ La clave pública correspondiente va en `/home/deploy/.ssh/authorized_keys`.
 Los paquetes de GHCR nacen **privados**. En la VPS, o inicias sesión:
 
 ```bash
-docker login ghcr.io -u jm8069580 -p <PAT-con-read:packages>
+docker login ghcr.io -u <tu-usuario> -p <PAT-con-read:packages>
 ```
 
 o (más simple para la clase) haces públicos los dos paquetes en
-*GitHub → tu perfil → Packages → gha-realworld-backend/frontend → Settings →
+*GitHub → organización `devops-veterans` → Packages → gha-realworld-backend/frontend → Settings →
 Change visibility*.
 
 
