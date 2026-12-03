@@ -148,6 +148,19 @@ gh secret   set VPS_SSH_KEY < ~/.ssh/gha_realworld_deploy   # clave privada
 
 La clave pública correspondiente va en `/home/deploy/.ssh/authorized_keys`.
 
+### 5.3 Visibilidad de las imágenes
+
+Los paquetes de GHCR nacen **privados**. En la VPS, o inicias sesión:
+
+```bash
+docker login ghcr.io -u jm8069580 -p <PAT-con-read:packages>
+```
+
+o (más simple para la clase) haces públicos los dos paquetes en
+*GitHub → tu perfil → Packages → gha-realworld-backend/frontend → Settings →
+Change visibility*.
+
+
 > **Contabo**: barato pero cobra por mes y el alta puede tardar. Para una clase
 > de 2 h es mejor Hetzner/DigitalOcean/Vultr (cobro por hora) o tener la VPS
 > creada con días de anticipación. Deja un **snapshot** antes de la demo.
@@ -203,6 +216,11 @@ IMAGE_TAG=<sha> docker compose up -d --wait     # desplegar un tag concreto
 cd backend && make unit-test
 cd backend && make test-api-against HOST=https://demo.tudominio.com   # Hurl contra producción
 ```
+
+> `make test-api-against` contra la instancia de la demo **crea usuarios y
+> artículos de prueba**. Úsalo solo contra una instancia desechable o vuelve a
+> sembrar después (`docker compose down -v && docker compose up -d --wait` +
+> `scripts/seed.mjs`).
 
 ---
 

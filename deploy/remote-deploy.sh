@@ -5,6 +5,10 @@
 #
 # Hace: actualiza el repo, fija el tag, levanta los contenedores, espera el
 # healthcheck y, si falla, vuelve al tag anterior.
+#
+# Variables opcionales:
+#   SKIP_GIT_PULL=1   no hace fetch/reset (útil para probar en local)
+#   SKIP_PULL=1       no hace docker compose pull (imágenes ya locales)
 set -euo pipefail
 
 TAG="${IMAGE_TAG:?falta IMAGE_TAG}"
@@ -39,32 +43,42 @@ else
 fi
 
 echo "==> Tag nuevo: $TAG (anterior: ${PREVIOUS_TAG:-ninguno})"
-set_env IMAGE_TAG "$TAG"
 
-echo "==> Descargando imágenes"
-docker compose pull backend frontend
-
-echo "==> Levantando servicios"
-docker compose up -d --remove-orphans --wait
-
-echo "==> Healthcheck en $BASE_URL"
-ok=0
-for _ in $(seq 1 30); do
-  if curl -fsS "$BASE_URL/healthz" >/dev/null 2>&1 &&
-     curl -fsS "$BASE_URL/api/tags" >/dev/null 2>&1; then
-    ok=1
-    break
+if [ "${SKIP_PULL:-0}" != "1" ]; then
+  echo "==> Descargando imágenes"
+  if ! docker compose pull backend frontend; then
+    echo "==> No se pudieron descargar las imágenes; no se tocó nada"
+    exit 1
   fi
-  sleep 2
-done
-
-if [ "$ok" = "1" ]; then
-  echo "==> Deploy OK: $TAG"
-  docker compose ps
-  exit 0
 fi
 
-echo "==> Healthcheck FALLÓ con el tag $TAG"
+set_env IMAGE_TAG "$TAG"
+
+deploy_ok=0
+if docker compose up -d --remove-orphans --wait; then
+  deploy_ok=1
+else
+  echo "==> docker compose up falló"
+fi
+
+if [ "$deploy_ok" = "1" ]; then
+  echo "==> Healthcheck en $BASE_URL"
+  HEALTH_RETRIES="${HEALTH_RETRIES:-30}"
+  HEALTH_SLEEP="${HEALTH_SLEEP:-2}"
+  for _ in $(seq 1 "$HEALTH_RETRIES"); do
+    if curl -fsS "$BASE_URL/healthz" >/dev/null 2>&1 &&
+       curl -fsS "$BASE_URL/api/tags" >/dev/null 2>&1; then
+      echo "==> Deploy OK: $TAG"
+      docker compose ps
+      exit 0
+    fi
+    sleep "$HEALTH_SLEEP"
+  done
+  echo "==> Healthcheck FALLÓ con el tag $TAG"
+else
+  echo "==> Healthcheck omitido: el arranque ya falló"
+fi
+
 docker compose logs --tail=80 backend frontend || true
 
 if [ -n "$PREVIOUS_TAG" ] && [ "$PREVIOUS_TAG" != "$TAG" ] && [ "$PREVIOUS_TAG" != "local" ]; then

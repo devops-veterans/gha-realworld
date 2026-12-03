@@ -38,10 +38,14 @@ services:
         condition: service_healthy
     restart: unless-stopped
     healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://localhost/healthz"]
+      # El admin API de Caddy responde en localhost:2019 dentro del contenedor.
+      # No usamos http://localhost/healthz porque con APP_DOMAIN configurado
+      # Caddy redirige HTTP→HTTPS y el certificado aún puede no existir.
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:2019/config/"]
       interval: 10s
       timeout: 3s
       retries: 5
+      start_period: 10s
 
 volumes:
   backend_data:
