@@ -1,0 +1,28 @@
+{
+  "private": true,
+  "scripts": {
+    "build": "nitro build",
+    "dev": "nitro dev",
+    "prepare": "nitro prepare",
+    "preview": "bun .output/server/index.mjs",
+    "start": "bun .output/server/index.mjs",
+    "db:generate": "bun x prisma generate",
+    "db:push": "bun x prisma db push",
+    "db:migrate": "bun x prisma migrate deploy",
+    "test": "bun test",
+    "test:api": "sh specs/api/run-api-tests-hurl.sh"
+  },
+  "devDependencies": {
+    "@ngneat/falso": "^5.0.0",
+    "nitropack": "^2.13.0",
+    "prisma": "^7.0.0"
+  },
+  "dependencies": {
+    "@prisma/adapter-libsql": "^7.0.0",
+    "@prisma/client": "^7.0.0",
+    "bcryptjs": "^3.0.0",
+    "jsonwebtoken": "^9.0.2",
+    "slugify": "^1.6.6",
+    "zod": "^3.24.0"
+  }
+}

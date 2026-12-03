@@ -1,0 +1,49 @@
+name: gha-realworld
+
+services:
+  backend:
+    image: ${BACKEND_IMAGE:-ghcr.io/jm8069580/gha-realworld-backend}:${IMAGE_TAG:-local}
+    build:
+      context: ./backend
+    environment:
+      DATABASE_URL: file:/data/realworld.db
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
+      BCRYPT_SALT_ROUNDS: ${BCRYPT_SALT_ROUNDS:-10}
+    volumes:
+      - backend_data:/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:3000/api/tags"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+      start_period: 30s
+
+  frontend:
+    image: ${FRONTEND_IMAGE:-ghcr.io/jm8069580/gha-realworld-frontend}:${IMAGE_TAG:-local}
+    build:
+      context: ./frontend
+      args:
+        VITE_API_URL: ${VITE_API_URL:-/api}
+    environment:
+      APP_DOMAIN: ${APP_DOMAIN:-:80}
+    ports:
+      - "${HTTP_PORT:-8080}:80"
+      - "${HTTPS_PORT:-8443}:443"
+    volumes:
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+volumes:
+  backend_data:
+  caddy_data:
+  caddy_config:

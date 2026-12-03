@@ -1,0 +1,95 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  backend-unit:
+    name: Backend · tests unitarios
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Instalar dependencias
+        run: bun install --frozen-lockfile
+
+      - name: Generar cliente Prisma
+        run: bun run db:generate
+
+      - name: Tests
+        run: bun test
+
+  backend-api:
+    name: Backend · tests de API (Hurl)
+    runs-on: ubuntu-24.04 # el tarball de Hurl 8 necesita libxml2.so.2, ausente en ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Construir la imagen real (lo mismo que se despliega)
+        run: docker build -t realworld-backend:ci ./backend
+
+      - name: Levantar el contenedor
+        run: |
+          docker run -d --name backend \
+            -e JWT_SECRET=ci-secret-not-for-production \
+            -e BCRYPT_SALT_ROUNDS=4 \
+            -p 3000:3000 \
+            realworld-backend:ci
+
+      - name: Esperar a que la API responda
+        run: |
+          for i in $(seq 1 60); do
+            if curl -fsS http://localhost:3000/api/tags >/dev/null; then
+              echo "API lista"; break
+            fi
+            if [ "$i" = "60" ]; then docker logs backend; exit 1; fi
+            sleep 2
+          done
+
+      - name: Instalar Hurl
+        run: |
+          curl -sSL https://github.com/Orange-OpenSource/hurl/releases/download/8.0.1/hurl-8.0.1-x86_64-unknown-linux-gnu.tar.gz | tar xz
+          echo "$PWD/hurl-8.0.1-x86_64-unknown-linux-gnu/bin" >> "$GITHUB_PATH"
+
+      - name: Ejecutar la suite de API (realworld spec)
+        run: HOST=http://localhost:3000 sh backend/specs/api/run-api-tests-hurl.sh
+
+      - name: Logs del backend si algo falla
+        if: failure()
+        run: docker logs backend
+
+  frontend:
+    name: Frontend · lint + build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Instalar dependencias
+        run: bun install --frozen-lockfile
+
+      - name: Lint
+        run: bun run lint
+
+      - name: Build de producción
+        run: bun run build
+        env:
+          VITE_API_URL: /api

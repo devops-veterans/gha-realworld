@@ -1,0 +1,215 @@
+# RealWorld + GitHub Actions + Docker + VPS
+
+Demo de clase: una aplicación real (clon de Medium, spec [RealWorld](https://realworld.show))
+que corre en local con Docker, se prueba sola en cada push y se despliega en una VPS
+con healthcheck y rollback.
+
+| Pieza | Tecnología |
+|---|---|
+| Backend | Bun + Nitro + Prisma 7 + Zod + SQLite (libSQL) |
+| Frontend | Vue 3 + Pinia + Vite |
+| Reverse proxy / TLS | Caddy (Let's Encrypt automático) |
+| Contenedores | Docker + Docker Compose |
+| CI/CD | GitHub Actions → GHCR → SSH a la VPS |
+
+Código base (MIT): [nitro-prisma-zod-realworld-example-app](https://github.com/realworld-apps/nitro-prisma-zod-realworld-example-app)
+y [vue-realworld-example-app](https://github.com/realworld-apps/vue-realworld-example-app).
+Los cambios de esta demo son infraestructura (Docker, CI/CD, seed, deploy) y la
+vendorización del tema/spec para eliminar submódulos.
+
+---
+
+## 1. Correr en local
+
+```bash
+cp .env.example .env
+# edita JWT_SECRET con: openssl rand -base64 48
+docker compose up -d --build
+```
+
+- App: <http://localhost:8080>
+- Health: <http://localhost:8080/healthz>
+- API: <http://localhost:8080/api/tags>
+
+Datos de demo (una sola vez):
+
+```bash
+SEED_URL=http://localhost:8080 node scripts/seed.mjs
+```
+
+Usuarios sembrados (contraseña `demo1234`): `demo@realworld.demo`,
+`ana@realworld.demo`, `luis@realworld.demo`, `sofia@realworld.demo`,
+`carlos@realworld.demo`.
+
+Para desarrollo sin Docker:
+
+```bash
+cd backend  && make setup && make run     # :3000
+cd frontend && bun install && VITE_API_URL=http://localhost:3000/api bun run serve
+```
+
+---
+
+## 2. Arquitectura
+
+```text
+                    ┌──────────────────────────────┐
+ navegador ──443──▶ │ frontend (Caddy)             │
+                    │  /      → SPA Vue (dist)     │
+                    │  /api/* → reverse_proxy      │
+                    └──────────────┬───────────────┘
+                                   │ red interna de Docker
+                    ┌──────────────▼───────────────┐
+                    │ backend (Bun + Nitro) :3000  │
+                    │  Prisma → /data/realworld.db │
+                    └──────────────────────────────┘
+```
+
+- **Un solo origen**: el frontend se compila con `VITE_API_URL=/api`, así que no
+  hay CORS ni URLs de API hardcodeadas por entorno.
+- **SQLite en volumen**: `backend_data:/data`. Si el volumen desaparece, se
+  pierden los datos (lección incluida).
+- **Migraciones al arrancar**: el entrypoint corre `prisma migrate deploy`
+  antes de levantar Nitro.
+
+---
+
+## 3. CI (`.github/workflows/ci.yml`)
+
+Se dispara en `push` a `main` y en cada `pull_request`. Tres jobs en paralelo:
+
+| Job | Qué hace |
+|---|---|
+| `backend-unit` | `bun test` (validación Zod, JWT, errores Prisma) |
+| `backend-api` | construye la **imagen Docker real**, la levanta y corre la suite oficial de API con **Hurl** (13 archivos) |
+| `frontend` | `eslint` + `vite build` |
+
+Puntos para la clase:
+
+- El job de API prueba el **mismo artefacto** que se despliega, no el código suelto.
+- La suite Hurl es la spec oficial de RealWorld: si la app se desvía del contrato,
+  el pipeline se pone rojo.
+- `--frozen-lockfile` garantiza dependencias idénticas a las del repo.
+
+---
+
+## 4. Deploy (`.github/workflows/deploy.yml`)
+
+En cada push a `main`:
+
+1. Construye las dos imágenes y las publica en GHCR con dos tags:
+   `:<sha-del-commit>` y `:latest`.
+2. Si `DEPLOY_ENABLED=true`, entra por SSH a la VPS y ejecuta
+   `deploy/remote-deploy.sh <sha>`:
+   - `git fetch/reset` del repo en la VPS,
+   - `docker compose pull`,
+   - `docker compose up -d --wait`,
+   - curl a `/healthz` y `/api/tags` (hasta 60 s),
+   - **si falla, vuelve al tag anterior** y termina en rojo.
+
+La variable `DEPLOY_ENABLED` permite tener el repo y la CI funcionando **antes**
+de conectar la VPS: el job de deploy simplemente aparece como *skipped*.
+
+---
+
+## 5. Conectar la VPS (Contabo, Hetzner, cualquier Ubuntu)
+
+### 5.1 Preparar el servidor
+
+```bash
+# como root
+curl -fsSL https://get.docker.com | sh
+adduser --disabled-password --gecos "" deploy
+usermod -aG docker deploy
+mkdir -p /opt/gha-realworld && chown deploy:deploy /opt/gha-realworld
+ufw allow 22/tcp && ufw allow 80/tcp && ufw allow 443/tcp && ufw --force enable
+```
+
+```bash
+# como deploy
+git clone https://github.com/jm8069580/gha-realworld.git /opt/gha-realworld
+cd /opt/gha-realworld
+cp .env.example .env
+# APP_DOMAIN=demo.tudominio.com, HTTP_PORT=80, HTTPS_PORT=443 y JWT_SECRET
+```
+
+DNS: un registro `A` del dominio apuntando a la IP de la VPS (Caddy pide el
+certificado solo la primera vez que arranca).
+
+### 5.2 Configurar GitHub
+
+```bash
+gh variable set DEPLOY_ENABLED --body true
+gh variable set VPS_APP_DIR --body /opt/gha-realworld
+gh secret   set VPS_HOST --body 1.2.3.4
+gh secret   set VPS_USER --body deploy
+gh secret   set VPS_SSH_KEY < ~/.ssh/gha_realworld_deploy   # clave privada
+```
+
+La clave pública correspondiente va en `/home/deploy/.ssh/authorized_keys`.
+
+> **Contabo**: barato pero cobra por mes y el alta puede tardar. Para una clase
+> de 2 h es mejor Hetzner/DigitalOcean/Vultr (cobro por hora) o tener la VPS
+> creada con días de anticipación. Deja un **snapshot** antes de la demo.
+
+---
+
+## 6. Guion de la clase (rojo → verde)
+
+### 6.1 Estado verde
+
+Mostrar la pestaña **Actions**: `CI` en verde en `main` y `Deploy` publicado las
+imágenes. Abrir la app desplegada.
+
+### 6.2 Romper en una rama
+
+```bash
+git checkout -b fix/favoritos
+# en backend/server/utils/article.mapper.ts:
+#   favoritesCount: article._count.favoritedBy,
+#   → favoritesCount: 0,
+git commit -am "Redondear favoritos a cero"
+git push -u origin fix/favoritos
+```
+
+Abrir el PR: `backend-api` falla en `favorites.hurl` con
+`expected 0 == 1`. El log muestra la línea exacta del contrato roto.
+
+### 6.3 Arreglar
+
+```bash
+git revert --no-edit HEAD
+git push
+```
+
+El check vuelve a verde y el PR queda listo para merge.
+
+### 6.4 Deploy y rollback (opcional, si hay VPS)
+
+Mergear a `main` → `Deploy` publica el nuevo SHA. Si el healthcheck falla, el
+script restaura el tag anterior y el workflow termina en rojo con los logs del
+contenedor en la salida.
+
+---
+
+## 7. Comandos útiles
+
+```bash
+docker compose ps
+docker compose logs -f backend
+docker compose pull && docker compose up -d --wait
+IMAGE_TAG=<sha> docker compose up -d --wait     # desplegar un tag concreto
+
+cd backend && make unit-test
+cd backend && make test-api-against HOST=https://demo.tudominio.com   # Hurl contra producción
+```
+
+---
+
+## 8. Licencias
+
+- Backend: MIT — © Thinkster / realworld-apps.
+- Frontend: MIT — © Emmanuel Vilsbol / realworld-apps.
+- Tema Conduit y suite de API: MIT — realworld-apps/realworld.
+
+Los textos de `LICENSE` se conservan en cada subdirectorio.

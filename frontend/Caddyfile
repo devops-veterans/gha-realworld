@@ -1,0 +1,24 @@
+# APP_DOMAIN is the public hostname (Caddy requests a Let's Encrypt certificate
+# automatically). Default `:80` serves plain HTTP, used for local runs.
+{$APP_DOMAIN::80} {
+	encode zstd gzip
+
+	handle /healthz {
+		respond "ok" 200
+	}
+
+	handle /api/* {
+		reverse_proxy backend:3000
+	}
+
+	handle {
+		root * /srv
+		try_files {path} /index.html
+		file_server
+	}
+
+	header {
+		X-Content-Type-Options nosniff
+		Referrer-Policy strict-origin-when-cross-origin
+	}
+}

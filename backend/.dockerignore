@@ -1,0 +1,14 @@
+node_modules
+.output
+.nitro
+.nitro
+.cache
+generated
+dev.db
+*.db
+.env
+.git
+specs
+README.md
+LICENSE
+logo.png
