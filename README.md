@@ -97,24 +97,35 @@ Puntos para la clase:
 
 ---
 
-## 4. Deploy (`.github/workflows/deploy.yml`)
+## 4. Deploy y release (`.github/workflows/deploy.yml`)
 
 Se dispara cuando **CI termina en verde** en `main` (`workflow_run`) o a mano
-(`workflow_dispatch`). Si el commit tiene tests rojos, las imágenes **no** se
-publican ni se despliegan.
+(`workflow_dispatch`, con `image_tag` opcional para redeploy/rollback).
 
-1. Construye las dos imágenes y las publica en GHCR con dos tags:
-   `:<sha-del-commit>` y `:latest`.
-2. Si `DEPLOY_ENABLED=true`, entra por SSH a la VPS y ejecuta
-   `deploy/remote-deploy.sh <sha>`:
-   - `git fetch/reset` del repo en la VPS,
-   - `docker compose pull`,
-   - `docker compose up -d --wait`,
-   - curl a `/healthz` y `/api/tags` (hasta 60 s),
-   - **si falla, vuelve al tag anterior** y termina en rojo.
+1. **Build**: construye backend y frontend y publica **solo el tag inmutable**
+   `:<sha-del-commit>` en GHCR. El SHA se inyecta como `VITE_BUILD_SHA` y se ve
+   en el footer de la app.
+2. **Release**: el job usa el environment **`production`**, que exige la
+   aprobación de un revisor (`ipomares21`, `AlexanderGamboa` o `jm8069580`).
+   Hasta que alguien aprueba, el run queda en *Waiting for approval*.
+   - promueve `:<sha>` a `:latest` con `docker buildx imagetools create`,
+   - hace un **smoke test** de las imágenes publicadas: levanta backend y
+     frontend, verifica `/`, `/api/tags` y que el bundle incluya el SHA,
+   - si `DEPLOY_ENABLED=true`, entra por SSH a la VPS y ejecuta
+     `deploy/remote-deploy.sh <sha>` con healthcheck y rollback.
 
-La variable `DEPLOY_ENABLED` permite tener el repo y la CI funcionando **antes**
-de conectar la VPS: el job de deploy simplemente aparece como *skipped*.
+La aprobación es la frontera entre “imagen construida” y “versión publicada”:
+`:latest` solo se mueve cuando un revisor aprueba. Si el CI está rojo,
+`build-and-push` no corre y `release` tampoco.
+
+Rollback / redeploy manual de un SHA ya publicado:
+
+```bash
+gh workflow run Deploy -f image_tag=<sha-anterior>
+```
+
+La variable `DEPLOY_ENABLED` permite tener repo y CI funcionando **antes** de
+conectar la VPS: los pasos de SSH se omiten y el resto del release corre igual.
 
 ---
 
@@ -173,41 +184,75 @@ Change visibility*.
 
 ---
 
-## 6. Guion de la clase (rojo → verde)
+## 6. Guion de la clase (flujo profesional)
 
-### 6.1 Estado verde
+Objetivo: mostrar un cambio visible en la app, el CI protegiendo `main`, la
+aprobación manual del release y el SHA desplegado en el footer.
 
-Mostrar la pestaña **Actions**: `CI` en verde en `main` y `Deploy` publicado las
-imágenes. Abrir la app desplegada.
+### 6.1 Línea base
 
-### 6.2 Romper en una rama
+En **Actions**, mostrar `CI` en verde en `main` y el último `Deploy` con
+`Release a producción` aprobado. En la app (local `:8080` o VPS), señalar el
+**footer**: `build <sha>` debe coincidir con el último commit desplegado.
+
+### 6.2 Cambio visible en el front (rama + PR)
+
+```bash
+git checkout -b feat/hero-clase
+# frontend/src/views/Home.vue, línea del banner:
+#   <p>A place to share your knowledge.</p>
+# → <p>A place to share your knowledge. Demo de CI/CD en vivo.</p>
+git commit -am "Cambiar el subtítulo del hero para la demo"
+git push -u origin feat/hero-clase
+```
+
+Abrir el PR y mostrar en **Checks**:
+
+- `Frontend · lint + build` (~12 s) y, en **Artifacts**, el `frontend-dist`
+  compilado del PR,
+- `Backend · tests unitarios` y `Backend · tests de API (Hurl)`.
+
+`main` está protegida: sin esos 3 checks el merge queda bloqueado.
+
+### 6.3 Romper el contrato de la API (opcional, 2º PR)
 
 ```bash
 git checkout -b fix/favoritos
-# en backend/server/utils/article.mapper.ts:
+# backend/server/utils/article.mapper.ts:
 #   favoritesCount: article._count.favoritedBy,
 #   → favoritesCount: 0,
 git commit -am "Redondear favoritos a cero"
 git push -u origin fix/favoritos
 ```
 
-Abrir el PR: `backend-api` falla en `favorites.hurl` con
-`expected 0 == 1`. El log muestra la línea exacta del contrato roto.
+`backend-api` falla en `favorites.hurl` con `expected 0 == 1`: la suite Hurl
+prueba el contrato, no el código suelto. Arreglar con `git revert --no-edit HEAD`
+y push; el check vuelve a verde.
 
-### 6.3 Arreglar
+### 6.4 Merge → aprobación → release
+
+1. Mergear el PR del front. Se dispara `CI` en `main`; al quedar verde arranca
+   **`Deploy`** solo.
+2. `Build · backend/frontend` publica `:<sha>` (tag inmutable).
+3. **`Release a producción` queda en *Waiting for approval*** (environment
+   `production`). Pedir a `ipomares21` o `AlexanderGamboa` que apruebe en
+   Actions → *Review deployments* → **Approve and deploy**.
+4. Al aprobar: se promueve `:<sha>` a `:latest`, corre el **smoke test** de las
+   imágenes publicadas y, si hay VPS, se despliega.
+5. Recargar la app: el texto nuevo **y** el `build <sha>` del footer cambiaron.
+   Ese es el cierre: lo aprobado es exactamente lo que se ve.
+
+### 6.5 Rollback en vivo (opcional)
+
+Con un SHA anterior del footer/Deploy:
 
 ```bash
-git revert --no-edit HEAD
-git push
+gh workflow run Deploy -f image_tag=<sha-anterior>
 ```
 
-El check vuelve a verde y el PR queda listo para merge.
-
-### 6.4 Deploy y rollback (opcional, si hay VPS)
-
-Mergear a `main` → `Deploy` publica el nuevo SHA. Si el healthcheck falla, el
-script restaura el tag anterior y el workflow termina en rojo con los logs del
-contenedor en la salida.
+Pasa por la misma aprobación y vuelve a promover ese SHA a `:latest`. Si hay
+VPS, `remote-deploy.sh` además restaura el tag anterior cuando el healthcheck
+falla.
 
 ---
 
