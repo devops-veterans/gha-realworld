@@ -1,13 +1,18 @@
 name: Deploy
 
 on:
-  # Solo después de que CI termine en `main`; el job filtra por conclusión.
-  # Así nunca se publica ni despliega un commit con tests rojos.
+  # Solo después de que CI termine en `main`.
   workflow_run:
     workflows: [CI]
     types: [completed]
     branches: [main]
+  # Redeploy / rollback manual de un SHA ya publicado.
   workflow_dispatch:
+    inputs:
+      image_tag:
+        description: "SHA ya publicado (vacío = construir y publicar el HEAD)"
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -22,19 +27,22 @@ jobs:
     name: Build · ${{ matrix.component }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    # Solo construye si CI pasó (o si el dispatch no pide un tag existente).
     if: >
-      github.event_name == 'workflow_dispatch' ||
-      (github.event.workflow_run.conclusion == 'success' &&
-       github.event.workflow_run.event == 'push')
+      (github.event_name == 'workflow_run' &&
+       github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push') ||
+      (github.event_name == 'workflow_dispatch' && github.event.inputs.image_tag == '')
     strategy:
       fail-fast: false
       matrix:
         component: [backend, frontend]
+    env:
+      TAG: ${{ github.event.inputs.image_tag || github.event.workflow_run.head_sha || github.sha }}
     steps:
       - uses: actions/checkout@v7
         with:
-          # workflow_run apunta al SHA que probó CI, no al HEAD actual de main.
-          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          ref: ${{ github.event.inputs.image_tag || github.event.workflow_run.head_sha || github.sha }}
 
       - uses: docker/setup-buildx-action@v4
 
@@ -45,30 +53,115 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build y push
+      - name: Build y push (tag inmutable por SHA)
         uses: docker/build-push-action@v7
         with:
           context: ./${{ matrix.component }}
           push: true
-          tags: |
-            ghcr.io/${{ github.repository }}-${{ matrix.component }}:${{ github.event.workflow_run.head_sha || github.sha }}
-            ghcr.io/${{ github.repository }}-${{ matrix.component }}:latest
+          # El SHA viaja al bundle del frontend y se ve en el footer.
+          build-args: ${{ matrix.component == 'frontend' && format('VITE_BUILD_SHA={0}', env.TAG) || '' }}
+          tags: ghcr.io/${{ github.repository }}-${{ matrix.component }}:${{ env.TAG }}
           cache-from: type=gha,scope=${{ matrix.component }}
           cache-to: type=gha,mode=max,scope=${{ matrix.component }}
 
-  deploy:
-    name: Deploy a la VPS
-    needs: build-and-push
-    # Solo despliega si la variable de repositorio DEPLOY_ENABLED = true.
-    # Así la pipeline queda verde antes de conectar la VPS (y en los PRs).
-    if: vars.DEPLOY_ENABLED == 'true'
+      - name: Resumen
+        run: |
+          {
+            echo "### Imagen publicada (${{ matrix.component }})"
+            echo ""
+            echo "\`ghcr.io/${{ github.repository }}-${{ matrix.component }}:${{ env.TAG }}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  release:
+    name: Release a producción
+    needs: [build-and-push]
+    # `always()` permite el dispatch con image_tag (build skipped), pero nunca
+    # deja pasar un build fallido o un CI en rojo.
+    if: |
+      always() &&
+      (needs.build-and-push.result == 'success' ||
+       (github.event_name == 'workflow_dispatch' && needs.build-and-push.result == 'skipped'))
     runs-on: ubuntu-latest
     timeout-minutes: 20
     environment: production
+    env:
+      TAG: ${{ github.event.inputs.image_tag || github.event.workflow_run.head_sha || github.sha }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.inputs.image_tag || github.event.workflow_run.head_sha || github.sha }}
+
+      - uses: docker/setup-buildx-action@v4
+
+      - name: Login en GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Promover a :latest tras la aprobación
+        run: |
+          set -euo pipefail
+          for component in backend frontend; do
+            image="ghcr.io/${{ github.repository }}-${component}"
+            docker buildx imagetools create -t "${image}:latest" "${image}:${TAG}"
+          done
+
+      - name: Smoke test de las imágenes publicadas
+        run: |
+          set -euo pipefail
+          BACKEND_IMAGE="ghcr.io/${{ github.repository }}-backend:${TAG}"
+          FRONTEND_IMAGE="ghcr.io/${{ github.repository }}-frontend:${TAG}"
+          cleanup() {
+            docker rm -f smoke-backend smoke-frontend >/dev/null 2>&1 || true
+            docker network rm smoke >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+
+          docker network create smoke
+          docker pull "$BACKEND_IMAGE"
+          docker pull "$FRONTEND_IMAGE"
+
+          # El frontend proxy /api -> backend:3000; replicamos los nombres.
+          docker run -d --name smoke-backend --network smoke --network-alias backend \
+            -e JWT_SECRET=smoke-only-not-production \
+            -e BCRYPT_SALT_ROUNDS=4 \
+            "$BACKEND_IMAGE"
+          docker run -d --name smoke-frontend --network smoke -p 8080:80 \
+            "$FRONTEND_IMAGE"
+
+          for _ in $(seq 1 45); do
+            if curl -fsS http://localhost:8080/ >/dev/null 2>&1 &&
+               curl -fsS http://localhost:8080/api/tags >/dev/null 2>&1; then
+              echo "Smoke OK con $TAG"
+              asset="$(curl -fsS http://localhost:8080/ | grep -oE '/assets/[^" ]+\.js' | head -1 || true)"
+              if [ -n "$asset" ] && curl -fsS "http://localhost:8080${asset}" | grep -q "${TAG:0:7}"; then
+                echo "El bundle del frontend incluye el SHA ${TAG:0:7}"
+              else
+                echo "Aviso: no se pudo verificar el SHA en el bundle (no bloquea)"
+              fi
+              exit 0
+            fi
+            sleep 2
+          done
+
+          echo "Smoke FALLÓ con $TAG"
+          docker logs smoke-backend || true
+          docker logs smoke-frontend || true
+          exit 1
+
+      - name: Resumen del release
+        run: |
+          {
+            echo "### Release \`${{ env.TAG }}\`"
+            echo ""
+            echo "- Imágenes promovidas a \`:latest\`."
+            echo "- Smoke test de los contenedores publicados: OK."
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Configurar SSH
+        if: vars.DEPLOY_ENABLED == 'true'
         env:
           VPS_HOST: ${{ secrets.VPS_HOST }}
           VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
@@ -78,12 +171,13 @@ jobs:
           chmod 600 ~/.ssh/id_ed25519
           ssh-keyscan -H "$VPS_HOST" >> ~/.ssh/known_hosts
 
-      - name: Desplegar con healthcheck y rollback
+      - name: Desplegar en la VPS
+        if: vars.DEPLOY_ENABLED == 'true'
         env:
           VPS_HOST: ${{ secrets.VPS_HOST }}
           VPS_USER: ${{ secrets.VPS_USER }}
           VPS_APP_DIR: ${{ vars.VPS_APP_DIR }}
-          IMAGE_TAG: ${{ github.event.workflow_run.head_sha || github.sha }}
+          IMAGE_TAG: ${{ env.TAG }}
         run: |
           ssh "$VPS_USER@$VPS_HOST" \
             "IMAGE_TAG=$IMAGE_TAG VPS_APP_DIR=${VPS_APP_DIR:-/opt/gha-realworld} bash -s" \

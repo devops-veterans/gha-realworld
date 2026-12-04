@@ -109,3 +109,11 @@ jobs:
         run: bun run build
         env:
           VITE_API_URL: /api
+
+      - name: Publicar el build del PR
+        if: github.event_name == 'pull_request'
+        uses: actions/upload-artifact@v7
+        with:
+          name: frontend-dist
+          path: frontend/dist
+          retention-days: 7
