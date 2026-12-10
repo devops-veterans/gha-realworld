@@ -72,13 +72,93 @@ jobs:
             echo "\`ghcr.io/${{ github.repository }}-${{ matrix.component }}:${{ env.TAG }}\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
-  release:
-    name: Release a producción
+  e2e-playwright:
+    name: Quality Gate · Playwright E2E
     needs: [build-and-push]
-    # `always()` permite el dispatch con image_tag (build skipped), pero nunca
-    # deja pasar un build fallido o un CI en rojo.
+    # Solo corre si las imágenes se construyeron bien (o si es un dispatch sobre un tag existente).
     if: |
       always() &&
+      (needs.build-and-push.result == 'success' ||
+       (github.event_name == 'workflow_dispatch' && needs.build-and-push.result == 'skipped'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      TAG: ${{ github.event.inputs.image_tag || github.event.workflow_run.head_sha || github.sha }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+
+      - name: Login en GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Instalar Playwright y Chromium
+        working-directory: e2e
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+
+      - name: Levantar imágenes publicadas y validar E2E con Playwright
+        run: |
+          set -euo pipefail
+          BACKEND_IMAGE="ghcr.io/${{ github.repository }}-backend:${TAG}"
+          FRONTEND_IMAGE="ghcr.io/${{ github.repository }}-frontend:${TAG}"
+          cleanup() {
+            docker rm -f e2e-backend e2e-frontend >/dev/null 2>&1 || true
+            docker network rm e2e-net >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+
+          docker network create e2e-net
+          docker pull "$BACKEND_IMAGE"
+          docker pull "$FRONTEND_IMAGE"
+
+          docker run -d --name e2e-backend --network e2e-net --network-alias backend \
+            -e JWT_SECRET=e2e-gate-only-not-production \
+            -e BCRYPT_SALT_ROUNDS=4 \
+            "$BACKEND_IMAGE"
+          docker run -d --name e2e-frontend --network e2e-net -p 8080:80 \
+            "$FRONTEND_IMAGE"
+
+          ready=0
+          for _ in $(seq 1 45); do
+            if curl -fsS http://localhost:8080/healthz >/dev/null 2>&1 &&
+               curl -fsS http://localhost:8080/api/tags >/dev/null 2>&1; then
+              ready=1
+              break
+            fi
+            sleep 2
+          done
+
+          if [ "$ready" != "1" ]; then
+            echo "Contenedores no respondieron a tiempo para E2E ($TAG)"
+            docker logs e2e-backend || true
+            docker logs e2e-frontend || true
+            exit 1
+          fi
+
+          SEED_URL=http://localhost:8080 node scripts/seed.mjs
+          (cd e2e && BASE_URL=http://localhost:8080 npx playwright test)
+
+      - name: Publicar reporte HTML de Playwright
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: playwright-report-deploy
+          path: e2e/playwright-report
+          retention-days: 14
+
+  release:
+    name: Release a producción
+    needs: [build-and-push, e2e-playwright]
+    # Condición obligatoria: si Playwright E2E falla, NO se despliega nunca.
+    if: |
+      always() &&
+      needs.e2e-playwright.result == 'success' &&
       (needs.build-and-push.result == 'success' ||
        (github.event_name == 'workflow_dispatch' && needs.build-and-push.result == 'skipped'))
     runs-on: ubuntu-latest
@@ -89,7 +169,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ github.event.inputs.image_tag || github.event.workflow_run.head_sha || github.sha }}
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
 
       - uses: docker/setup-buildx-action@v4
 
@@ -156,6 +236,7 @@ jobs:
           {
             echo "### Release \`${{ env.TAG }}\`"
             echo ""
+            echo "- Quality Gate Playwright E2E: OK."
             echo "- Imágenes promovidas a \`:latest\`."
             echo "- Smoke test de los contenedores publicados: OK."
           } >> "$GITHUB_STEP_SUMMARY"
@@ -178,7 +259,10 @@ jobs:
           VPS_USER: ${{ secrets.VPS_USER }}
           VPS_APP_DIR: ${{ vars.VPS_APP_DIR }}
           IMAGE_TAG: ${{ env.TAG }}
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          printf '%s\n' "$GHCR_TOKEN" | ssh "$VPS_USER@$VPS_HOST" "docker login ghcr.io -u '$GHCR_USER' --password-stdin"
           ssh "$VPS_USER@$VPS_HOST" \
-            "IMAGE_TAG=$IMAGE_TAG VPS_APP_DIR=${VPS_APP_DIR:-/opt/gha-realworld} bash -s" \
+            "IMAGE_TAG=$IMAGE_TAG VPS_APP_DIR=${VPS_APP_DIR:-/opt/gha-realworld} SEED_ON_DEPLOY=1 bash -s" \
             < deploy/remote-deploy.sh
