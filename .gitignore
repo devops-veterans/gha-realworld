@@ -19,6 +19,12 @@ realworld.db
 # logs
 *.log
 
+# playwright
+playwright-report/
+test-results/
+blob-report/
+playwright/.cache/
+
 # sistema
 .DS_Store
 

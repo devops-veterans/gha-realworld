@@ -83,6 +83,7 @@ Se dispara en `push` a `main` y en cada `pull_request`. Tres jobs en paralelo:
 | `backend-unit` | `bun test` (validación Zod, JWT, errores Prisma) |
 | `backend-api` | construye la **imagen Docker real**, la levanta y corre la suite oficial de API con **Hurl** (13 archivos) |
 | `frontend` | `eslint` + `vite build` |
+| `e2e-playwright` | levanta el stack completo con Docker Compose, siembra datos demo y ejecuta **Playwright** (login + navegación E2E), publicando el reporte HTML como artefacto |
 
 Puntos para la clase:
 
@@ -105,8 +106,13 @@ Se dispara cuando **CI termina en verde** en `main` (`workflow_run`) o a mano
 1. **Build**: construye backend y frontend y publica **solo el tag inmutable**
    `:<sha-del-commit>` en GHCR. El SHA se inyecta como `VITE_BUILD_SHA` y se ve
    en el footer de la app.
-2. **Release**: el job usa el environment **`production`**, que exige la
-   aprobación de un revisor (`ipomares21`, `AlexanderGamboa` o `jm8069580`).
+2. **Quality Gate · Playwright E2E**: descarga las imágenes publicadas `:<sha>`,
+   levanta los contenedores reales, siembra el usuario `demo@realworld.demo` y
+   ejecuta la suite E2E de Playwright (`e2e/`). **Si Playwright falla, el job
+   `release` se bloquea automáticamente y no se despliega nada.**
+3. **Release**: el job exige `needs.e2e-playwright.result == 'success'` y usa el
+   environment **`production`**, donde basta **1 aprobación** de cualquiera de
+   los revisores (`ipomares21`, `AlexanderGamboa`, `jm8069580` o `rcopriz`).
    Hasta que alguien aprueba, el run queda en *Waiting for approval*.
    - promueve `:<sha>` a `:latest` con `docker buildx imagetools create`,
    - hace un **smoke test** de las imágenes publicadas: levanta backend y

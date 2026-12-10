@@ -68,6 +68,10 @@ if [ "$deploy_ok" = "1" ]; then
   for _ in $(seq 1 "$HEALTH_RETRIES"); do
     if curl -fsS "$BASE_URL/healthz" >/dev/null 2>&1 &&
        curl -fsS "$BASE_URL/api/tags" >/dev/null 2>&1; then
+      if [ "${SEED_ON_DEPLOY:-0}" = "1" ] && command -v node >/dev/null 2>&1 && [ -f scripts/seed.mjs ]; then
+        echo "==> Sembrando datos demo (idempotente) en $BASE_URL"
+        SEED_URL="$BASE_URL" node scripts/seed.mjs || echo "==> Aviso: seed devolvió error (no bloquea deploy)"
+      fi
       echo "==> Deploy OK: $TAG"
       docker compose ps
       exit 0
